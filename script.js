@@ -339,7 +339,7 @@
         };
 
         const ambientCount = Math.min(72, Math.max(36, Math.floor((width * height) / 19000)));
-        const pieces = new Array(ambientCount);
+        const pieces = [];
 
         const resetAmbient = (p, randomY, keepColor = false) => {
             const prevColor = p.colorIdx;
@@ -354,10 +354,6 @@
             if (keepColor) p.colorIdx = prevColor;
             return p;
         };
-
-        for (let i = 0; i < ambientCount; i++) {
-            pieces[i] = resetAmbient({}, true, false);
-        }
 
         const drawAll = () => {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -398,6 +394,9 @@
         };
 
         if (prefersReducedMotion) {
+            for (let i = 0; i < ambientCount; i++) {
+                pieces.push(resetAmbient({}, true, false));
+            }
             pieces.sort((a, b) => a.colorIdx - b.colorIdx);
             drawAll();
             window.addEventListener('resize', () => {
@@ -406,7 +405,7 @@
         } else {
             window.addEventListener('resize', resize);
 
-            // Festive initial New Year's burst from top corners
+            // Start completely clear — all initial confetti originates from the top corner explosions
             const burstPerSide = width < 768 ? 22 : 34;
             for (let i = 0; i < burstPerSide; i++) {
                 const angleLeft = randomBetween(-0.2, 0.95);
@@ -435,6 +434,8 @@
             // Group by color to minimize canvas fillStyle switches
             pieces.sort((a, b) => a.colorIdx - b.colorIdx);
 
+            let ambientSpawned = 0;
+            let nextAmbientAt = 0.9;
             let elapsed = 0;
             let lastFrame = performance.now();
             let rafId = 0;
@@ -479,6 +480,15 @@
                             pieces.splice(i, 1);
                         }
                     }
+                }
+
+                // After the explosion begins falling, trickle ambient confetti in from above
+                if (ambientSpawned < ambientCount && elapsed >= nextAmbientAt) {
+                    const p = resetAmbient({}, false, false);
+                    if (p.colorIdx === 0) pieces.unshift(p);
+                    else pieces.push(p);
+                    ambientSpawned += 1;
+                    nextAmbientAt = elapsed + randomBetween(0.06, 0.14);
                 }
 
                 drawAll();
