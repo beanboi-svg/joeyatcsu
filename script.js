@@ -1,334 +1,503 @@
 (() => {
-    const stack = document.querySelector('.stack');
-    if (!stack) return;
-
-    const cards = [...stack.querySelectorAll('img')];
-    const total = cards.length;
-    let lock = false;
-    let prevAngle = null;
-
+    const TWO_PI = Math.PI * 2;
     const randomBetween = (min, max) => min + Math.random() * (max - min);
 
-    function setRandomBackPose(card, avoidAngle = null) {
-        const sign = avoidAngle !== null
-            ? (avoidAngle >= 0 ? -1 : 1)
-            : (Math.random() < 0.5 ? -1 : 1);
-        const angle = sign * randomBetween(2.5, 7.5);
+    const stack = document.querySelector('.stack');
+    if (stack) {
+        const cards = [...stack.querySelectorAll('img')];
+        const total = cards.length;
+        let lock = false;
+        let prevAngle = null;
+        let suppressClick = false;
+        let suppressTimer = null;
 
-        card.style.setProperty('--rot', `${angle.toFixed(2)}deg`);
-        card.style.setProperty('--tx', `${randomBetween(-5, 5).toFixed(1)}px`);
-        card.style.setProperty('--ty', `${randomBetween(-4, 5).toFixed(1)}px`);
-        card.dataset.rot = String(angle);
-    }
+        function setRandomBackPose(card, avoidAngle = null) {
+            const sign = avoidAngle !== null
+                ? (avoidAngle >= 0 ? -1 : 1)
+                : (Math.random() < 0.5 ? -1 : 1);
+            const angle = sign * randomBetween(2.5, 7.5);
 
-    cards.forEach((card) => {
-        if (card.dataset.pos !== '0') {
-            setRandomBackPose(card, prevAngle);
-            prevAngle = Number(card.dataset.rot);
+            card.style.setProperty('--rot', `${angle.toFixed(2)}deg`);
+            card.style.setProperty('--tx', `${randomBetween(-5, 5).toFixed(1)}px`);
+            card.style.setProperty('--ty', `${randomBetween(-4, 5).toFixed(1)}px`);
+            card.dataset.rot = String(angle);
         }
-    });
 
-    function advanceStack(top) {
-        if (!top || lock) return;
+        cards.forEach((card) => {
+            if (card.dataset.pos !== '0') {
+                setRandomBackPose(card, prevAngle);
+                prevAngle = Number(card.dataset.rot);
+            }
+        });
 
-        lock = true;
-        top.classList.add('shuffling');
+        function advanceStack(top, direction = 'right') {
+            if (!top || lock) return;
 
-        setTimeout(() => {
-            cards.forEach((card) => {
-                if (card !== top) {
-                    card.dataset.pos = String(Number(card.dataset.pos) - 1);
-                }
-            });
-        }, 60);
-
-        setTimeout(() => {
-            const neighbor = cards.find(
-                (card) => card !== top && Number(card.dataset.pos) === total - 2
-            );
-            setRandomBackPose(top, neighbor ? Number(neighbor.dataset.rot) : null);
-
-            top.dataset.pos = String(total - 1);
-            top.classList.remove('shuffling');
+            lock = true;
+            const shuffleClass = direction === 'left' ? 'shuffling-left' : 'shuffling';
+            top.style.transform = '';
+            top.classList.remove('dragging');
+            top.classList.add(shuffleClass);
 
             setTimeout(() => {
-                lock = false;
+                for (let i = 0; i < total; i++) {
+                    const card = cards[i];
+                    if (card !== top) {
+                        card.dataset.pos = String(Number(card.dataset.pos) - 1);
+                    }
+                }
+            }, 60);
+
+            setTimeout(() => {
+                let neighbor = null;
+                for (let i = 0; i < total; i++) {
+                    const card = cards[i];
+                    if (card !== top && Number(card.dataset.pos) === total - 2) {
+                        neighbor = card;
+                        break;
+                    }
+                }
+                setRandomBackPose(top, neighbor ? Number(neighbor.dataset.rot) : null);
+
+                top.dataset.pos = String(total - 1);
+                top.classList.remove(shuffleClass);
+
+                setTimeout(() => {
+                    lock = false;
+                }, 340);
             }, 340);
-        }, 340);
-    }
-
-    stack.addEventListener('click', (event) => {
-        advanceStack(event.target.closest('[data-pos="0"]'));
-    });
-
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchTarget = null;
-
-    stack.addEventListener('touchstart', (event) => {
-        if (event.touches.length !== 1) return;
-        touchStartX = event.touches[0].clientX;
-        touchStartY = event.touches[0].clientY;
-        touchTarget = event.target.closest('[data-pos="0"]');
-    }, { passive: true });
-
-    stack.addEventListener('touchend', (event) => {
-        if (!touchTarget || event.changedTouches.length !== 1) return;
-        const dx = event.changedTouches[0].clientX - touchStartX;
-        const dy = event.changedTouches[0].clientY - touchStartY;
-
-        if (Math.abs(dx) > 30 && Math.abs(dx) > Math.abs(dy)) {
-            advanceStack(touchTarget);
         }
-        touchTarget = null;
-    }, { passive: true });
 
-    const cursor = document.querySelector('.cursor');
-    const isDesktop = window.matchMedia('(hover: hover) and (pointer: fine)');
+        stack.addEventListener('click', (event) => {
+            if (suppressClick) return;
+            advanceStack(event.target.closest('[data-pos="0"]'));
+        });
 
-    if (cursor && isDesktop.matches) {
-        let targetX = 0;
-        let targetY = 0;
-        let currentX = 0;
-        let currentY = 0;
-        let rafId = null;
-        let isVisible = false;
+        // Interactive horizontal swipe on the top photo (tracks finger while keeping random back card orientations)
+        let dragging = false;
+        let pointerId = null;
+        let dragCard = null;
+        let startX = 0;
+        let startY = 0;
+        let lastX = 0;
+        let lastTime = 0;
+        let velocityX = 0;
+        let dragOffset = 0;
+        let cachedWidth = 1;
+        let lockDirection = null; // 'x' | 'y' | null
+        let dragRaf = 0;
 
-        const render = () => {
-            currentX += (targetX - currentX) * 0.22;
-            currentY += (targetY - currentY) * 0.22;
-            cursor.style.transform = `translate3d(${currentX.toFixed(2)}px, ${currentY.toFixed(2)}px, 0) translate(-50%, -50%)`;
+        const cancelDragRaf = () => {
+            if (dragRaf) {
+                cancelAnimationFrame(dragRaf);
+                dragRaf = 0;
+            }
+        };
 
-            const settled = Math.abs(targetX - currentX) < 0.1 && Math.abs(targetY - currentY) < 0.1;
-            if (isVisible || !settled) {
-                rafId = requestAnimationFrame(render);
+        const flushDragTransform = () => {
+            dragRaf = 0;
+            if (dragging && lockDirection === 'x' && dragCard) {
+                dragCard.style.transform = `translate3d(${dragOffset.toFixed(1)}px, 0, 0)`;
+            }
+        };
+
+        const resetDragState = () => {
+            cancelDragRaf();
+            dragging = false;
+            pointerId = null;
+            dragCard = null;
+            dragOffset = 0;
+            velocityX = 0;
+            lockDirection = null;
+        };
+
+        const endDrag = () => {
+            if (!dragging) return;
+            const card = dragCard;
+            const dx = dragOffset;
+            const isRecentMove = (performance.now() - lastTime) < 100;
+            const wasHorizontal = lockDirection === 'x';
+            const movedEnough = Math.abs(dx) > Math.max(48, cachedWidth * 0.2);
+            const flicked = isRecentMove && Math.abs(dx) > 20 && Math.abs(velocityX) > 0.35;
+            const direction = dx < 0 ? 'left' : 'right';
+
+            resetDragState();
+
+            if (!card) return;
+
+            if (wasHorizontal) {
+                suppressClick = true;
+                clearTimeout(suppressTimer);
+                suppressTimer = setTimeout(() => {
+                    suppressClick = false;
+                }, 80);
+            }
+
+            if (wasHorizontal && (movedEnough || flicked)) {
+                advanceStack(card, direction);
             } else {
-                rafId = null;
+                card.classList.remove('dragging');
+                card.style.transform = '';
             }
         };
 
-        const startLoop = () => {
-            if (!rafId) {
-                rafId = requestAnimationFrame(render);
+        stack.addEventListener('pointerdown', (event) => {
+            if (lock || !event.isPrimary || event.pointerType === 'mouse') return;
+
+            const top = event.target.closest('[data-pos="0"]');
+            if (!top) return;
+
+            dragging = true;
+            pointerId = event.pointerId;
+            dragCard = top;
+            cachedWidth = stack.clientWidth || 1;
+            startX = lastX = event.clientX;
+            startY = event.clientY;
+            lastTime = performance.now();
+            velocityX = 0;
+            dragOffset = 0;
+            lockDirection = null;
+        });
+
+        stack.addEventListener('pointermove', (event) => {
+            if (!dragging || event.pointerId !== pointerId || !dragCard) return;
+
+            const dx = event.clientX - startX;
+            const dy = event.clientY - startY;
+
+            if (!lockDirection) {
+                if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+                if (Math.abs(dy) > Math.abs(dx)) {
+                    dragCard.classList.remove('dragging');
+                    dragCard.style.transform = '';
+                    resetDragState();
+                    return;
+                }
+                lockDirection = 'x';
+                dragCard.classList.add('dragging');
+                try {
+                    stack.setPointerCapture(event.pointerId);
+                } catch (_) {
+                    // Ignore capture errors on synthetic events
+                }
             }
-        };
 
-        stack.addEventListener('mouseenter', (event) => {
-            targetX = currentX = event.clientX;
-            targetY = currentY = event.clientY;
-            cursor.style.transform = `translate3d(${currentX}px, ${currentY}px, 0) translate(-50%, -50%)`;
-            isVisible = true;
-            cursor.classList.add('is-visible');
-            startLoop();
+            const now = performance.now();
+            const dt = now - lastTime;
+            if (dt > 0) {
+                velocityX = (event.clientX - lastX) / dt;
+                lastX = event.clientX;
+                lastTime = now;
+            }
+
+            dragOffset = dx;
+            if (!dragRaf) {
+                dragRaf = requestAnimationFrame(flushDragTransform);
+            }
         });
 
-        stack.addEventListener('mousemove', (event) => {
-            targetX = event.clientX;
-            targetY = event.clientY;
-            startLoop();
+        stack.addEventListener('pointerup', (event) => {
+            if (event.pointerId === pointerId) endDrag();
         });
 
-        stack.addEventListener('mouseleave', () => {
-            isVisible = false;
-            cursor.classList.remove('is-visible');
+        stack.addEventListener('pointercancel', (event) => {
+            if (event.pointerId === pointerId) endDrag();
         });
+
+        // Prevent iOS Safari edge/bounce scroll from stealing horizontal card drags
+        stack.addEventListener('touchmove', (event) => {
+            if (dragging && lockDirection === 'x') {
+                event.preventDefault();
+            }
+        }, { passive: false });
+
+        // Custom desktop cursor (self-stopping rAF loop, zero idle CPU)
+        const cursor = document.querySelector('.cursor');
+        const isDesktop = window.matchMedia('(hover: hover) and (pointer: fine)');
+
+        if (cursor && isDesktop.matches) {
+            let targetX = 0;
+            let targetY = 0;
+            let currentX = 0;
+            let currentY = 0;
+            let rafId = 0;
+            let isVisible = false;
+
+            const render = () => {
+                currentX += (targetX - currentX) * 0.22;
+                currentY += (targetY - currentY) * 0.22;
+                cursor.style.transform = `translate3d(${currentX.toFixed(1)}px, ${currentY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+
+                const settled = Math.abs(targetX - currentX) < 0.1 && Math.abs(targetY - currentY) < 0.1;
+                if ((isVisible || !settled) && !document.hidden) {
+                    rafId = requestAnimationFrame(render);
+                } else {
+                    rafId = 0;
+                }
+            };
+
+            const startLoop = () => {
+                if (!rafId && !document.hidden) {
+                    rafId = requestAnimationFrame(render);
+                }
+            };
+
+            stack.addEventListener('mouseenter', (event) => {
+                targetX = currentX = event.clientX;
+                targetY = currentY = event.clientY;
+                cursor.style.transform = `translate3d(${currentX.toFixed(1)}px, ${currentY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+                isVisible = true;
+                cursor.classList.add('is-visible');
+                startLoop();
+            });
+
+            stack.addEventListener('mousemove', (event) => {
+                targetX = event.clientX;
+                targetY = event.clientY;
+                startLoop();
+            });
+
+            stack.addEventListener('mouseleave', () => {
+                isVisible = false;
+                cursor.classList.remove('is-visible');
+            });
+        }
     }
 
-    // Snowing animation & accumulation along the bottom of the viewport
-    const snowCanvas = document.getElementById('snow-canvas');
-    const bottomSnowCanvas = document.getElementById('bottom-snow');
+    // New Year's confetti celebration (zero save/restore, zero steady-state allocations, pauses when hidden)
+    const confettiCanvas = document.getElementById('confetti-canvas');
+    if (confettiCanvas) {
+        const ctx = confettiCanvas.getContext('2d');
+        const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    if (snowCanvas && bottomSnowCanvas) {
-        const ctx = snowCanvas.getContext('2d');
-        const bCtx = bottomSnowCanvas.getContext('2d');
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const palette = [
+            '#1E4D2B', // Colorado State Green
+            '#C8C372'  // Colorado State Gold
+        ];
+
+        const SHAPE_RECT = 0;
+        const SHAPE_STRIP = 1;
+        const SHAPE_CIRCLE = 2;
 
         let width = 0;
         let height = 0;
-        const bottomSnowHeight = 34;
-        let snowHeights = [];
-        const maxSnowHeight = 20;
+        let dpr = Math.min(window.devicePixelRatio || 1, 2);
+        let canvasW = 0;
+        let canvasH = 0;
 
         const resize = () => {
-            const prevWidth = width;
-            width = window.innerWidth;
-            height = window.innerHeight;
-            snowCanvas.width = Math.floor(width * dpr);
-            snowCanvas.height = Math.floor(height * dpr);
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const nextW = window.innerWidth;
+            const nextH = window.innerHeight;
+            const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+            if (nextW === width && nextH === height && nextDpr === dpr) return false;
 
-            if (width !== prevWidth) {
-                const oldHeights = snowHeights;
-                bottomSnowCanvas.width = Math.floor(width * dpr);
-                bottomSnowCanvas.height = Math.floor(bottomSnowHeight * dpr);
-                bCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-                snowHeights = new Float32Array(width);
-                if (oldHeights.length > 0) {
-                    for (let i = 0; i < width; i++) {
-                        const srcIdx = Math.min(
-                            oldHeights.length - 1,
-                            Math.floor((i / width) * oldHeights.length)
-                        );
-                        snowHeights[i] = oldHeights[srcIdx];
-                    }
-                } else {
-                    // Start with a subtle initial snowbank along the bottom edge
-                    for (let i = 0; i < width; i++) {
-                        snowHeights[i] = 4 + Math.sin(i * 0.02) * 1.8 + Math.sin(i * 0.045) * 0.8;
-                    }
-                }
-            }
+            width = nextW;
+            height = nextH;
+            dpr = nextDpr;
+            canvasW = Math.floor(width * dpr);
+            canvasH = Math.floor(height * dpr);
+            confettiCanvas.width = canvasW;
+            confettiCanvas.height = canvasH;
+            return true;
         };
 
         resize();
-        window.addEventListener('resize', resize);
 
-        const flakeCount = Math.min(110, Math.max(50, Math.floor((window.innerWidth * window.innerHeight) / 14000)));
-        const flakes = Array.from({ length: flakeCount }, () => ({
-            x: Math.random() * width,
-            y: Math.random() * height,
-            r: randomBetween(1.4, 3.6),
-            vy: randomBetween(0.55, 1.55),
-            vx: randomBetween(-0.25, 0.25),
-            swayAmp: randomBetween(0.2, 0.7),
-            swayFreq: randomBetween(0.008, 0.02),
-            phase: Math.random() * Math.PI * 2,
-            alpha: randomBetween(0.45, 0.9)
-        }));
-
-        const depositSnow = (xPos, amount) => {
-            const center = Math.round(xPos);
-            const radius = 18;
-            for (let dx = -radius; dx <= radius; dx++) {
-                const idx = center + dx;
-                if (idx < 0 || idx >= width) continue;
-                const falloff = Math.exp(-(dx * dx) / (2 * 7 * 7));
-                snowHeights[idx] = Math.min(maxSnowHeight, snowHeights[idx] + amount * falloff);
+        const initPiece = (p, x, y, vx, vy, isAmbient) => {
+            const roll = Math.random();
+            if (roll > 0.86) {
+                p.shape = SHAPE_CIRCLE;
+                p.w = randomBetween(2.6, 4.4);
+                p.h = p.w;
+            } else if (roll > 0.62) {
+                p.shape = SHAPE_STRIP;
+                p.w = randomBetween(3, 4.5);
+                p.h = randomBetween(11, 16);
+            } else {
+                p.shape = SHAPE_RECT;
+                p.w = randomBetween(6, 10);
+                p.h = randomBetween(4, 6);
             }
+
+            p.x = x;
+            p.y = y;
+            p.vx = vx;
+            p.vy = vy;
+            p.colorIdx = Math.floor(Math.random() * palette.length);
+            p.rotation = randomBetween(0, TWO_PI);
+            p.rotSpeed = randomBetween(-3.2, 3.2);
+            p.tilt = randomBetween(0, TWO_PI);
+            p.tiltSpeed = randomBetween(2.2, 5.4);
+            p.swayAmp = randomBetween(14, 34);
+            p.swayFreq = randomBetween(0.9, 2.0);
+            p.phase = randomBetween(0, TWO_PI);
+            p.gravity = randomBetween(48, 86);
+            p.drag = randomBetween(0.96, 0.992);
+            p.alpha = randomBetween(0.75, 0.96);
+            p.isAmbient = isAmbient;
+            return p;
         };
 
-        const drawBottomSnow = () => {
-            bCtx.clearRect(0, 0, width, bottomSnowHeight);
-            const baseY = bottomSnowHeight;
+        const ambientCount = Math.min(72, Math.max(36, Math.floor((width * height) / 19000)));
+        const pieces = new Array(ambientCount);
 
-            bCtx.beginPath();
-            bCtx.moveTo(0, baseY);
-            for (let x = 0; x < width; x++) {
-                bCtx.lineTo(x, baseY - snowHeights[x]);
-            }
-            bCtx.lineTo(width, baseY);
-            bCtx.closePath();
-
-            const grad = bCtx.createLinearGradient(0, baseY - maxSnowHeight, 0, baseY);
-            grad.addColorStop(0, '#ffffff');
-            grad.addColorStop(0.55, '#eaf1f8');
-            grad.addColorStop(1, '#d6e3f0');
-
-            bCtx.fillStyle = grad;
-            bCtx.shadowColor = 'rgba(130, 155, 185, 0.25)';
-            bCtx.shadowBlur = 4;
-            bCtx.shadowOffsetY = -1;
-            bCtx.fill();
-
-            bCtx.shadowColor = 'transparent';
-            bCtx.strokeStyle = 'rgba(165, 188, 214, 0.6)';
-            bCtx.lineWidth = 1;
-            bCtx.beginPath();
-            for (let x = 0; x < width; x++) {
-                const y = baseY - snowHeights[x];
-                if (x === 0) bCtx.moveTo(x, y);
-                else bCtx.lineTo(x, y);
-            }
-            bCtx.stroke();
+        const resetAmbient = (p, randomY, keepColor = false) => {
+            const prevColor = p.colorIdx;
+            initPiece(
+                p,
+                randomBetween(-10, width + 10),
+                randomY ? randomBetween(-20, height) : randomBetween(-60, -12),
+                randomBetween(-16, 16),
+                randomBetween(28, 70),
+                true
+            );
+            if (keepColor) p.colorIdx = prevColor;
+            return p;
         };
 
-        let tickCount = 0;
-        const animateSnow = () => {
-            tickCount += 1;
-            ctx.clearRect(0, 0, width, height);
+        for (let i = 0; i < ambientCount; i++) {
+            pieces[i] = resetAmbient({}, true, false);
+        }
 
-            for (let i = 0; i < flakes.length; i++) {
-                const f = flakes[i];
-                f.y += f.vy;
-                f.x += f.vx + Math.sin(tickCount * f.swayFreq + f.phase) * f.swayAmp;
+        const drawAll = () => {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvasW, canvasH);
 
-                if (f.x < -10) f.x = width + 10;
-                if (f.x > width + 10) f.x = -10;
+            let lastColorIdx = -1;
+            for (let i = 0; i < pieces.length; i++) {
+                const p = pieces[i];
 
-                if (f.y >= height - 2) {
-                    depositSnow(f.x, f.r * 0.35);
-                    f.y = -10;
-                    f.x = Math.random() * width;
+                if (p.colorIdx !== lastColorIdx) {
+                    lastColorIdx = p.colorIdx;
+                    ctx.fillStyle = palette[lastColorIdx];
                 }
 
-                ctx.beginPath();
-                ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-                ctx.fillStyle = `rgba(185, 205, 228, ${f.alpha})`;
-                ctx.fill();
+                if (p.shape === SHAPE_CIRCLE) {
+                    ctx.setTransform(dpr, 0, 0, dpr, dpr * p.x, dpr * p.y);
+                    ctx.globalAlpha = p.alpha;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, p.w, 0, TWO_PI);
+                    ctx.fill();
+                } else {
+                    const cosR = Math.cos(p.rotation);
+                    const sinR = Math.sin(p.rotation);
+                    const absFlip = Math.abs(Math.cos(p.tilt));
+                    const scaleY = 0.18 + absFlip * 0.82;
+                    ctx.setTransform(
+                        dpr * cosR,
+                        dpr * sinR,
+                        -dpr * sinR * scaleY,
+                        dpr * cosR * scaleY,
+                        dpr * p.x,
+                        dpr * p.y
+                    );
+                    ctx.globalAlpha = p.alpha * (0.72 + absFlip * 0.28);
+                    ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+                }
             }
-
-            drawBottomSnow();
-            requestAnimationFrame(animateSnow);
         };
 
-        requestAnimationFrame(animateSnow);
+        if (prefersReducedMotion) {
+            pieces.sort((a, b) => a.colorIdx - b.colorIdx);
+            drawAll();
+            window.addEventListener('resize', () => {
+                if (resize()) drawAll();
+            });
+        } else {
+            window.addEventListener('resize', resize);
+
+            // Festive initial New Year's burst from top corners
+            const burstPerSide = width < 768 ? 22 : 34;
+            for (let i = 0; i < burstPerSide; i++) {
+                const angleLeft = randomBetween(-0.2, 0.95);
+                const speedLeft = randomBetween(180, 480);
+                pieces.push(initPiece(
+                    {},
+                    randomBetween(0, width * 0.08),
+                    randomBetween(height * 0.04, height * 0.2),
+                    Math.cos(angleLeft) * speedLeft,
+                    -Math.sin(angleLeft) * speedLeft * 0.4 + randomBetween(-140, 20),
+                    false
+                ));
+
+                const angleRight = Math.PI - randomBetween(-0.2, 0.95);
+                const speedRight = randomBetween(180, 480);
+                pieces.push(initPiece(
+                    {},
+                    randomBetween(width * 0.92, width),
+                    randomBetween(height * 0.04, height * 0.2),
+                    Math.cos(angleRight) * speedRight,
+                    -Math.sin(angleRight) * speedRight * 0.4 + randomBetween(-140, 20),
+                    false
+                ));
+            }
+
+            // Group by color to minimize canvas fillStyle switches
+            pieces.sort((a, b) => a.colorIdx - b.colorIdx);
+
+            let elapsed = 0;
+            let lastFrame = performance.now();
+            let rafId = 0;
+
+            const animateConfetti = (now) => {
+                rafId = 0;
+                if (document.hidden) return;
+
+                const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+                lastFrame = now;
+                elapsed += dt;
+
+                const dt60 = dt * 60;
+                const termLerp = Math.min(1, dt * 2.5);
+                const maxX = width + 30;
+                const maxY = height + 30;
+
+                for (let i = pieces.length - 1; i >= 0; i--) {
+                    const p = pieces[i];
+
+                    if (!p.isAmbient) {
+                        p.vx *= Math.pow(p.drag, dt60);
+                    }
+                    p.vy += p.gravity * dt;
+                    if (p.vy > 115) {
+                        p.vy += (115 - p.vy) * termLerp;
+                    }
+
+                    const sway = Math.sin(elapsed * p.swayFreq + p.phase) * p.swayAmp;
+                    p.x += (p.vx + sway) * dt;
+                    p.y += p.vy * dt;
+                    p.rotation += p.rotSpeed * dt;
+                    p.tilt += p.tiltSpeed * dt;
+
+                    if (p.x < -30) p.x = width + 25;
+                    else if (p.x > maxX) p.x = -25;
+
+                    if (p.y > maxY) {
+                        if (p.isAmbient) {
+                            resetAmbient(p, false, true);
+                        } else {
+                            pieces.splice(i, 1);
+                        }
+                    }
+                }
+
+                drawAll();
+                rafId = requestAnimationFrame(animateConfetti);
+            };
+
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) {
+                    if (rafId) {
+                        cancelAnimationFrame(rafId);
+                        rafId = 0;
+                    }
+                } else if (!rafId) {
+                    lastFrame = performance.now();
+                    rafId = requestAnimationFrame(animateConfetti);
+                }
+            });
+
+            rafId = requestAnimationFrame(animateConfetti);
+        }
     }
-
-    // Play snow sound for 5 seconds on load or when typing "snow"
-    const snowAudio = new Audio('assets/snow-sound.mp3');
-    snowAudio.volume = 0;
-    snowAudio.preload = 'auto';
-
-    let audioRaf = null;
-    const playSnowSound = () => {
-        if (audioRaf) {
-            cancelAnimationFrame(audioRaf);
-            audioRaf = null;
-        }
-
-        snowAudio.currentTime = 0;
-        const duration = 5000;
-        const fadeInMs = 1000;
-        const fadeOutMs = 1000;
-        const maxVolume = 0.6;
-        const startTime = performance.now();
-
-        const updateVolume = () => {
-            const elapsed = performance.now() - startTime;
-            if (elapsed >= duration) {
-                snowAudio.volume = 0;
-                snowAudio.pause();
-                snowAudio.currentTime = 0;
-                audioRaf = null;
-                return;
-            }
-
-            if (elapsed < fadeInMs) {
-                snowAudio.volume = (elapsed / fadeInMs) * maxVolume;
-            } else if (elapsed > duration - fadeOutMs) {
-                snowAudio.volume = Math.max(0, ((duration - elapsed) / fadeOutMs) * maxVolume);
-            } else {
-                snowAudio.volume = maxVolume;
-            }
-
-            audioRaf = requestAnimationFrame(updateVolume);
-        };
-
-        snowAudio.play().then(() => {
-            audioRaf = requestAnimationFrame(updateVolume);
-        }).catch(() => {});
-    };
-
-    let typedBuffer = '';
-    window.addEventListener('keydown', (event) => {
-        if (event.key.length !== 1) return;
-        typedBuffer = (typedBuffer + event.key.toLowerCase()).slice(-4);
-        if (typedBuffer === 'snow') {
-            typedBuffer = '';
-            playSnowSound();
-        }
-    });
-
-    playSnowSound();
 })();
